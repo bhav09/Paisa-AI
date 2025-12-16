@@ -1,4 +1,4 @@
-# Paisa AI 💰
+# Paisa AI
 
 **AI-Powered Financial Analysis with NVIDIA Nemotron 3 Nano**
 
@@ -9,23 +9,23 @@ Analyze your spending, chat with your financial data, and get AI-powered insight
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.109-green)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
-## ✨ Features
+## Features
 
-- 📊 **Smart Categorization**: Auto-categorizes transactions into 9 categories (Food, Investments, Travel, etc.)
-- 🤖 **AI Chat**: Ask questions about your finances using NVIDIA Nemotron Nano V3 (30B parameters)
-- 📈 **Beautiful Visualizations**: Interactive pie charts, bar charts, and animated dashboards
-- ₹ **INR Support**: Formatted for Indian currency with local platform detection
-- 🎨 **Modern UI/UX**: Glassmorphism, smooth animations, gradient backgrounds
-- 📄 **Multi-Format**: Supports PDF and CSV files
-- 🏠 **Local Mode**: Run completely offline using Ollama (see [Local Setup](LOCAL_SETUP.md))
+- **Smart Categorization**: Auto-categorizes transactions into 9 categories (Food, Investments, Travel, etc.)
+- **AI Chat**: Ask questions about your finances using NVIDIA Nemotron Nano V3 (30B parameters)
+- **Beautiful Visualizations**: Interactive pie charts, bar charts, and animated dashboards
+- **INR Support**: Formatted for Indian currency with local platform detection
+- **Modern UI/UX**: Glassmorphism, smooth animations, gradient backgrounds
+- **Multi-Format**: Supports PDF and CSV files
+- **Local Mode**: Run completely offline using Ollama (see [Local Setup](LOCAL_SETUP.md))
 
-## 🎯 Categories
+## Categories
 
 Your transactions are automatically categorized into:
 
-🍽️ Grocery & Food | 📈 Investments | ✈️ Travel | 💡 Utilities | 🛍️ Shopping | 🎬 Entertainment | ❤️ Healthcare | 🎓 Education | 📦 Miscellaneous
+Grocery & Food | Investments | Travel | Utilities | Shopping | Entertainment | Healthcare | Education | Miscellaneous
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Prerequisites
 
@@ -93,7 +93,7 @@ cd frontend && npm run dev
 - **Backend API**: http://localhost:8000
 - **API Docs**: http://localhost:8000/docs
 
-## 📖 Usage
+## Usage
 
 ### 1. Upload Documents
 
@@ -123,7 +123,7 @@ Click "**Analyze Spending**" button to see:
 - AI-generated financial insights
 - Transaction details
 
-## 🏗️ Architecture
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────┐
@@ -145,7 +145,7 @@ Click "**Analyze Spending**" button to see:
 └─────────────────────────────────────────────────┘
 ```
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 .
@@ -169,7 +169,7 @@ Click "**Analyze Spending**" button to see:
     └── package.json       # Node dependencies
 ```
 
-## 🔧 Configuration
+## Configuration
 
 ### Environment Variables
 
@@ -194,7 +194,7 @@ CATEGORY_KEYWORDS = {
 **Change API URL:**
 Update fetch URLs in `frontend/app/page.tsx` and `frontend/app/analysis/page.tsx` if backend runs on different port.
 
-## 🧪 Testing
+## Testing
 
 ```bash
 # Test Backend API
@@ -209,7 +209,7 @@ pip install reportlab
 python examples/create_sample_pdf.py
 ```
 
-## 🎨 Tech Stack
+## Tech Stack
 
 | Component | Technology |
 |-----------|-----------|
@@ -223,6 +223,6 @@ python examples/create_sample_pdf.py
 | **PDF Processing** | pdfplumber |
 | **Data Analysis** | pandas |
 
-**Made with ❤️ using NVIDIA Nemotron Nano V3**
+**Made with NVIDIA Nemotron Nano V3**
 
-*Analyze smarter, spend better, save more!* 💰✨
+*Analyze smarter, spend better, save more.*
