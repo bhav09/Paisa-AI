@@ -1,7 +1,7 @@
 """
 FastAPI backend for financial document Q&A using NVIDIA Nemotron 3 Nano
 """
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -10,7 +10,11 @@ import os
 import re
 import json
 import logging
-from datetime import datetime
+import mimetypes
+import threading
+import time
+from datetime import datetime, timedelta
+from collections import defaultdict
 
 from services.document_processor import DocumentProcessor
 from services.categorizer import TransactionCategorizer
@@ -51,6 +55,131 @@ CANONICAL_CSV_DIR = os.path.join(os.path.dirname(__file__), "output", "normalize
 
 # Ensure output directory exists at startup so it's visible even before first analysis run.
 os.makedirs(CANONICAL_CSV_DIR, exist_ok=True)
+
+# Rate limiting (simple in-memory implementation)
+rate_limit_store = defaultdict(list)
+
+# Security: Maximum concurrent requests per IP
+MAX_CONCURRENT_REQUESTS = 5
+
+# Memory management: Maximum documents in memory
+MAX_DOCUMENTS_IN_MEMORY = 50
+# Document cleanup: Remove documents older than this (hours)
+DOCUMENT_MAX_AGE_HOURS = 24
+
+
+def validate_file_upload(file: UploadFile) -> None:
+    """Validate uploaded file for security"""
+    # Check file size
+    file_size = 0
+    content = file.file.read()
+    file_size = len(content)
+
+    if file_size > settings.MAX_UPLOAD_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large. Maximum size is {settings.MAX_UPLOAD_SIZE // (1024*1024)}MB"
+        )
+
+    # Reset file pointer for subsequent reads
+    file.file.seek(0)
+
+    # Validate MIME type if available
+    if hasattr(file, 'content_type') and file.content_type:
+        if file.content_type not in settings.ALLOWED_MIME_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid file type. Allowed types: {', '.join(settings.ALLOWED_MIME_TYPES)}"
+            )
+
+    # Basic content validation for known file types
+    if file.filename.lower().endswith('.csv'):
+        # Check if it's actually CSV-like content
+        try:
+            sample = content[:1024].decode('utf-8', errors='ignore')
+            if not any(char in sample for char in [',', ';', '\t', '|']):
+                raise HTTPException(
+                    status_code=400,
+                    detail="File doesn't appear to be a valid CSV format"
+                )
+        except UnicodeDecodeError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid CSV file encoding"
+            )
+
+
+def rate_limit_check(client_ip: str, endpoint: str, max_requests: int = 10, window_seconds: int = 60) -> bool:
+    """Simple rate limiting check"""
+    now = datetime.now()
+    window_start = now - timedelta(seconds=window_seconds)
+
+    # Clean old entries
+    rate_limit_store[client_ip] = [
+        req_time for req_time in rate_limit_store[client_ip]
+        if req_time > window_start
+    ]
+
+    # Check if under limit
+    if len(rate_limit_store[client_ip]) >= max_requests:
+        return False
+
+    # Add current request
+    rate_limit_store[client_ip].append(now)
+    return True
+
+
+def cleanup_old_documents():
+    """Clean up old documents from memory to prevent memory leaks"""
+    try:
+        current_time = datetime.now()
+        cutoff_time = current_time - timedelta(hours=DOCUMENT_MAX_AGE_HOURS)
+
+        docs_to_remove = []
+        for doc_id, doc in documents_store.items():
+            uploaded_at = doc.get("uploaded_at")
+            if uploaded_at:
+                try:
+                    upload_time = datetime.fromisoformat(uploaded_at)
+                    if upload_time < cutoff_time:
+                        docs_to_remove.append(doc_id)
+                except (ValueError, TypeError):
+                    # Invalid timestamp, remove it
+                    docs_to_remove.append(doc_id)
+
+        # Remove old documents
+        for doc_id in docs_to_remove:
+            del documents_store[doc_id]
+
+        # If still too many documents, remove oldest ones
+        if len(documents_store) > MAX_DOCUMENTS_IN_MEMORY:
+            # Sort by upload time and keep only the newest ones
+            sorted_docs = sorted(
+                documents_store.items(),
+                key=lambda x: x[1].get("uploaded_at", "1970-01-01T00:00:00"),
+                reverse=True
+            )
+            docs_to_remove = [doc_id for doc_id, _ in sorted_docs[MAX_DOCUMENTS_IN_MEMORY:]]
+            for doc_id in docs_to_remove:
+                del documents_store[doc_id]
+
+        if docs_to_remove:
+            logger.info(f"Cleaned up {len(docs_to_remove)} old documents")
+
+    except Exception as e:
+        logger.warning(f"Document cleanup failed: {e}")
+
+
+def sanitize_filename(filename: str) -> str:
+    """Sanitize filename to prevent path traversal and injection"""
+    # Remove any path separators and dangerous characters
+    filename = re.sub(r'[<>:"/\\|?*]', '', filename)
+    # Limit length
+    filename = filename[:255]
+    # Ensure it has an extension
+    if '.' not in filename:
+        filename += '.unknown'
+    return filename
 
 
 def _find_canonical_csv_for_doc_id(doc_id: str) -> Optional[str]:
@@ -284,13 +413,25 @@ async def root():
 
 
 @app.post("/api/upload")
-async def upload_document(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def upload_document(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...)):
     """
     Upload financial documents - supports PDF, CSV, and images (JPG, PNG)
     """
     try:
-        filename = file.filename.lower()
-        
+        # Rate limiting
+        client_ip = request.client.host if request.client else "unknown"
+        if not rate_limit_check(client_ip, "upload", max_requests=5, window_seconds=300):  # 5 uploads per 5 minutes
+            raise HTTPException(
+                status_code=429,
+                detail="Too many uploads. Please wait before uploading more files."
+            )
+        # Security: Validate file before processing
+        validate_file_upload(file)
+
+        # Sanitize filename
+        sanitized_filename = sanitize_filename(file.filename)
+        filename = sanitized_filename.lower()
+
         # Determine file type
         if filename.endswith('.pdf'):
             file_type = "pdf"
@@ -303,8 +444,8 @@ async def upload_document(background_tasks: BackgroundTasks, file: UploadFile = 
                 status_code=400,
                 detail="Supported formats: PDF, CSV, JPG, PNG"
             )
-        
-        # Read file content
+
+        # Read file content (already validated in validate_file_upload)
         content = await file.read()
         
         # Process document based on type
@@ -347,16 +488,36 @@ async def upload_document(background_tasks: BackgroundTasks, file: UploadFile = 
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
+        logger.error(f"Upload error: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail="File processing failed. Please check your file format and try again.")
 
 
 @app.post("/api/query", response_model=QueryResponse)
-async def query_documents(request: QueryRequest):
+async def query_documents(req: Request, request: QueryRequest):
     """
     Ask questions about uploaded financial documents
     Uses RAG for intelligent context retrieval and supports Local/API modes
     """
     try:
+        # Rate limiting
+        client_ip = req.client.host if req.client else "unknown"
+        if not rate_limit_check(client_ip, "query", max_requests=20, window_seconds=60):  # 20 queries per minute
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please wait before making more queries."
+            )
+
+        # Input validation
+        if not request.query or len(request.query.strip()) == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Query cannot be empty"
+            )
+        if len(request.query) > 1000:  # Reasonable limit
+            raise HTTPException(
+                status_code=400,
+                detail="Query too long. Maximum 1000 characters allowed."
+            )
         # Get relevant documents
         if request.document_ids:
             docs = [resolve_doc(doc_id) for doc_id in request.document_ids]
@@ -406,9 +567,12 @@ async def query_documents(request: QueryRequest):
         )
         
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=f"Document not found: {str(e)}")
+        raise HTTPException(status_code=404, detail="Document not found")
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing query: {str(e)}")
+        logger.error(f"Query error: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Query processing failed. Please try again.")
 
 
 @app.post("/api/query/stream")
@@ -707,15 +871,22 @@ def extract_transactions_fallback(text: str) -> list:
 
 
 @app.post("/api/analyze")
-async def analyze_transactions(request: AnalyzeRequest):
+async def analyze_transactions(req: Request, request: AnalyzeRequest):
     """
     Analyze financial transactions and categorize spending
     Uses NVIDIA Vision model for accurate table extraction, falls back to LLM
     """
     logger = logging.getLogger(__name__)
     logging.basicConfig(level=logging.INFO)
-    
+
     try:
+        # Rate limiting
+        client_ip = req.client.host if req.client else "unknown"
+        if not rate_limit_check(client_ip, "analyze", max_requests=10, window_seconds=300):  # 10 analyses per 5 minutes
+            raise HTTPException(
+                status_code=429,
+                detail="Too many analysis requests. Please wait before analyzing more documents."
+            )
         logger.info("📊 Starting document analysis...")
         
         # Get relevant documents
@@ -918,13 +1089,35 @@ async def analyze_transactions(request: AnalyzeRequest):
         }
         
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=f"Document not found: {str(e)}")
+        raise HTTPException(status_code=404, detail="Document not found")
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error analyzing transactions: {str(e)}")
+        logger.error(f"Analysis error: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Analysis failed. Please check your documents and try again.")
+
+
+def start_cleanup_thread():
+    """Start background thread for periodic cleanup"""
+    def cleanup_worker():
+        while True:
+            try:
+                cleanup_old_documents()
+            except Exception as e:
+                logger.error(f"Cleanup thread error: {e}")
+            time.sleep(3600)  # Run cleanup every hour
+
+    cleanup_thread = threading.Thread(target=cleanup_worker, daemon=True)
+    cleanup_thread.start()
+    logger.info("Started document cleanup thread")
 
 
 if __name__ == "__main__":
     import uvicorn
+
+    # Start cleanup thread
+    start_cleanup_thread()
+
     print("=" * 60)
     print("🚀 Starting Financial Q&A Backend")
     print("=" * 60)
